@@ -474,6 +474,10 @@ describe('TopologyView', () => {
     const ctxMock = {
       save: vi.fn(),
       restore: vi.fn(),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
       measureText: vi.fn(() => ({ width: 20 })),
       fillRect: vi.fn(),
       strokeRect: vi.fn(),
@@ -482,6 +486,7 @@ describe('TopologyView', () => {
       textAlign: '',
       textBaseline: '',
       lineWidth: 1,
+      lineJoin: 'miter',
       set fillStyle(val) {
         fillStyles.push(val)
       },
@@ -588,5 +593,32 @@ describe('TopologyView', () => {
 
     const saved = localStorage.getItem('weaver_topology_visio_types')
     expect(saved).toBe(JSON.stringify(['switch', 'router']))
+  })
+
+  it('经典 Visio 模式支持在鱼骨总线与矩阵折行布局间切换并持久化偏好', async () => {
+    wrapper = mount(TopologyView, {
+      global: {
+        stubs: {
+          ElSlider: true,
+          ElSwitch: true,
+          ElRadioGroup: true,
+          ElRadioButton: true,
+          ElButton: true,
+          ElSelect: true,
+          ElOption: true,
+          LldpDiscoveryModal: true,
+        },
+      },
+    })
+    await flushPromises()
+
+    expect(wrapper.vm.visioLayoutStyle).toBe('fishbone')
+    wrapper.vm.onViewModeChange('classic-visio')
+    await flushPromises()
+
+    wrapper.vm.onVisioLayoutChange('grid')
+    await flushPromises()
+    expect(wrapper.vm.visioLayoutStyle).toBe('grid')
+    expect(localStorage.getItem('weaver_topology_visio_layout')).toBe('grid')
   })
 })

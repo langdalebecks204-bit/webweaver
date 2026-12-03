@@ -268,5 +268,43 @@ describe('treeToGraph', () => {
         expect(n.visioDepth).toBeGreaterThanOrEqual(0)
       }
     })
+
+    it('fishbone 鱼骨总线模式将大量同级叶子节点左右交错排布，不无限横向拉长', () => {
+      const nodes = [{ id: 1, name: '接入交换机', type: 'switch' }]
+      const links = []
+      for (let i = 2; i <= 11; i++) {
+        nodes.push({ id: i, name: `AP-${i}`, type: 'ap' })
+        links.push({ source: 1, target: i })
+      }
+
+      applyVisioHierarchicalLayout(nodes, links, { style: 'fishbone' })
+      const leaves = nodes.filter((n) => n.id !== 1)
+      const xs = new Set(leaves.map((n) => n.fx))
+      const ys = new Set(leaves.map((n) => n.fy))
+
+      // 10 个叶子在鱼骨模式下只有 2 列、5 行
+      expect(xs.size).toBe(2)
+      expect(ys.size).toBe(5)
+      expect(leaves[0]._visioRoute.type).toBe('fishbone')
+    })
+
+    it('grid 矩阵折行模式按每行最多 4 个自动折行，控制总宽度', () => {
+      const nodes = [{ id: 1, name: '接入交换机', type: 'switch' }]
+      const links = []
+      for (let i = 2; i <= 11; i++) {
+        nodes.push({ id: i, name: `AP-${i}`, type: 'ap' })
+        links.push({ source: 1, target: i })
+      }
+
+      applyVisioHierarchicalLayout(nodes, links, { style: 'grid', gridCols: 4 })
+      const leaves = nodes.filter((n) => n.id !== 1)
+      const xs = new Set(leaves.map((n) => n.fx))
+      const ys = new Set(leaves.map((n) => n.fy))
+
+      // 10 个叶子按 4 列折行：4 列、3 行
+      expect(xs.size).toBe(4)
+      expect(ys.size).toBe(3)
+      expect(leaves[0]._visioRoute.type).toBe('grid')
+    })
   })
 })

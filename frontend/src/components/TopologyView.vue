@@ -6,6 +6,7 @@ import { typeGlyph } from '../utils/deviceTypes'
 import {
   treeToGraph,
   applyVisioHierarchicalLayout,
+  drawVisioOrthogonalLink,
   DEFAULT_INFRASTRUCTURE_TYPES,
   TERMINAL_TYPES,
 } from '../utils/treeToGraph'
@@ -30,6 +31,9 @@ const snmpSpeedMap = ref(new Map())
 const isSnmpLoading = ref(false)
 const viewMode = ref(
   (typeof localStorage !== 'undefined' && localStorage.getItem('weaver_topology_view_mode')) || 'dark-neon'
+)
+const visioLayoutStyle = ref(
+  (typeof localStorage !== 'undefined' && localStorage.getItem('weaver_topology_visio_layout')) || 'fishbone'
 )
 
 const emit = defineEmits(['back-home'])
@@ -277,12 +281,25 @@ function onViewModeChange(mode) {
   if (!fg) return
   if (mode === 'classic-visio') {
     fg.backgroundColor('#f8fafc')
-    applyVisioHierarchicalLayout(graphData.value.nodes, graphData.value.links)
+    applyVisioHierarchicalLayout(graphData.value.nodes, graphData.value.links, {
+      style: visioLayoutStyle.value,
+    })
   } else {
     fg.backgroundColor('#0f172a')
     const fresh = treeToGraph(store.tree)
     graphData.value.nodes = fresh.nodes
   }
+  syncGraphData()
+  fg.zoomToFit?.(400, 30)
+}
+
+function onVisioLayoutChange(style) {
+  visioLayoutStyle.value = style
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem('weaver_topology_visio_layout', style)
+  }
+  if (!fg || viewMode.value !== 'classic-visio') return
+  applyVisioHierarchicalLayout(graphData.value.nodes, graphData.value.links, { style })
   syncGraphData()
   fg.zoomToFit?.(400, 30)
 }
@@ -335,17 +352,22 @@ function queueFetchSnmpLinkSpeeds() {
 }
 
 function drawLinkPortLabels(link, ctx) {
-  if (!showPortLabels.value) return
   const s = link.source
   const t = link.target
   if (typeof s !== 'object' || typeof t !== 'object') return
   if (s.x === undefined || t.x === undefined) return
 
+  const isVisio = viewMode.value === 'classic-visio'
+  if (isVisio) {
+    drawVisioOrthogonalLink(ctx, s, t, getLinkStrokeColor(link))
+  }
+
+  if (!showPortLabels.value) return
+
   const sPort = link.source_port
   const tPort = link.target_port
   if (!sPort && !tPort) return
 
-  const isVisio = viewMode.value === 'classic-visio'
   const pillBg = isVisio ? 'rgba(255, 255, 255, 0.95)' : 'rgba(15, 23, 42, 0.85)'
   const sStroke = isVisio ? '#cbd5e1' : '#38bdf8'
   const sText = isVisio ? '#334155' : '#38bdf8'
@@ -371,8 +393,12 @@ function drawLinkPortLabels(link, ctx) {
   }
 
   if (tPort) {
-    const px = s.x + (t.x - s.x) * 0.78
-    const py = s.y + (t.y - s.y) * 0.78
+    let px = s.x + (t.x - s.x) * 0.78
+    let py = s.y + (t.y - s.y) * 0.78
+    if (isVisio && t._visioRoute?.type === 'fishbone' && t._visioRoute.busX !== undefined) {
+      px = (t._visioRoute.busX + t.x) / 2
+      py = t.y
+    }
     const textWidth = ctx.measureText(tPort).width
     ctx.fillStyle = pillBg
     ctx.fillRect(px - textWidth / 2 - 3, py - 6, textWidth + 6, 12)
@@ -390,7 +416,9 @@ function renderGraph() {
   if (!graphEl.value || !graphData.value.nodes.length) return
   const bg = viewMode.value === 'classic-visio' ? '#f8fafc' : '#0f172a'
   if (viewMode.value === 'classic-visio') {
-    applyVisioHierarchicalLayout(graphData.value.nodes, graphData.value.links)
+    applyVisioHierarchicalLayout(graphData.value.nodes, graphData.value.links, {
+      style: visioLayoutStyle.value,
+    })
   }
   fg = new ForceGraph(graphEl.value)
     .backgroundColor(bg)
@@ -398,7 +426,7 @@ function renderGraph() {
     .nodeRelSize(1)
     .nodeCanvasObjectMode(() => 'replace')
     .nodeCanvasObject(nodeCanvasRenderer)
-    .linkCanvasObjectMode(() => 'after')
+    .linkCanvasObjectMode(() => (viewMode.value === 'classic-visio' ? 'replace' : 'after'))
     .linkCanvasObject(drawLinkPortLabels)
     .linkColor(getLinkStrokeColor)
     .linkDirectionalParticles(getParticleCount)
@@ -420,12 +448,14 @@ function renderGraph() {
   }
 }
 
-const NODE_FIELDS = ['name', 'type', 'status', 'latency_ms', 'ip_address', 'val', 'fx', 'fy', 'layer', 'port_bindings']
+const NODE_FIELDS = ['name', 'type', 'status', 'latency_ms', 'ip_address', 'val', 'fx', 'fy', 'layer', 'port_bindings', '_visioRoute']
 
 function syncGraphData() {
   if (!fg || !graphData.value.nodes.length) return
   if (viewMode.value === 'classic-visio') {
-    applyVisioHierarchicalLayout(graphData.value.nodes, graphData.value.links)
+    applyVisioHierarchicalLayout(graphData.value.nodes, graphData.value.links, {
+      style: visioLayoutStyle.value,
+    })
   }
   const prevNodes = fg.graphData().nodes || []
   const byId = new Map(prevNodes.map((n) => [n.id, n]))
@@ -433,6 +463,10 @@ function syncGraphData() {
     const old = byId.get(n.id)
     if (old) {
       for (const f of NODE_FIELDS) old[f] = n[f]
+      if (viewMode.value === 'classic-visio') {
+        old.x = n.x
+        old.y = n.y
+      }
       return old
     }
     return { ...n }
@@ -467,7 +501,9 @@ watch(
 onMounted(async () => {
   preloadAllVisioCanvasImages()
   if (viewMode.value === 'classic-visio' && graphData.value.nodes.length) {
-    applyVisioHierarchicalLayout(graphData.value.nodes, graphData.value.links)
+    applyVisioHierarchicalLayout(graphData.value.nodes, graphData.value.links, {
+      style: visioLayoutStyle.value,
+    })
   }
   document.addEventListener('fullscreenchange', onFsChange)
   await nextTick()
@@ -533,6 +569,11 @@ async function onExportImage() {
         <el-switch v-model="showPortLabels" />
 
         <template v-if="viewMode === 'classic-visio'">
+          <el-radio-group v-model="visioLayoutStyle" size="small" class="layout-switcher" @change="onVisioLayoutChange">
+            <el-radio-button value="fishbone">🐟 鱼骨总线</el-radio-button>
+            <el-radio-button value="grid">▦ 矩阵折行</el-radio-button>
+          </el-radio-group>
+
           <span class="label">显示终端</span>
           <el-switch v-model="showTerminals" />
 

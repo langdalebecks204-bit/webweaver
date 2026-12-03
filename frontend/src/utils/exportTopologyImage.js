@@ -1,4 +1,5 @@
 import { getVisioCanvasImage } from './visioIcons'
+import { drawVisioOrthogonalLink } from './treeToGraph'
 
 export function calculateGraphBounds(nodes, padding = 80) {
   if (!nodes || nodes.length === 0) {
@@ -78,26 +79,26 @@ export async function exportFullTopologyImage(nodes, links, options = {}) {
 
   const nodeMap = new Map(nodes.map((n) => [n.id, n]))
 
-  function getNodePos(endpoint) {
+  function getNodeObj(endpoint) {
     if (typeof endpoint === 'object' && endpoint !== null) {
-      return { x: endpoint.x ?? endpoint.fx ?? 0, y: endpoint.y ?? endpoint.fy ?? 0 }
+      return {
+        x: endpoint.x ?? endpoint.fx ?? 0,
+        y: endpoint.y ?? endpoint.fy ?? 0,
+        _visioRoute: endpoint._visioRoute,
+      }
     }
     const n = nodeMap.get(endpoint)
-    return { x: n?.x ?? n?.fx ?? 0, y: n?.y ?? n?.fy ?? 0 }
+    return { x: n?.x ?? n?.fx ?? 0, y: n?.y ?? n?.fy ?? 0, _visioRoute: n?._visioRoute }
   }
 
   // 3. Links & Port Labels
   ctx.save()
   for (const l of links || []) {
-    const s = getNodePos(l.source)
-    const t = getNodePos(l.target)
+    const s = getNodeObj(l.source)
+    const t = getNodeObj(l.target)
 
-    ctx.strokeStyle = l.status === 'offline' ? '#ef4444' : '#94a3b8'
-    ctx.lineWidth = 1.5
-    ctx.beginPath()
-    ctx.moveTo(s.x, s.y)
-    ctx.lineTo(t.x, t.y)
-    ctx.stroke()
+    const linkColor = l.status === 'offline' ? '#ef4444' : '#94a3b8'
+    drawVisioOrthogonalLink(ctx, s, t, linkColor)
 
     // Port labels
     const sPort = l.source_port
@@ -120,8 +121,12 @@ export async function exportFullTopologyImage(nodes, links, options = {}) {
     }
 
     if (tPort) {
-      const px = s.x + (t.x - s.x) * 0.78
-      const py = s.y + (t.y - s.y) * 0.78
+      let px = s.x + (t.x - s.x) * 0.78
+      let py = s.y + (t.y - s.y) * 0.78
+      if (t._visioRoute?.type === 'fishbone' && t._visioRoute.busX !== undefined) {
+        px = (t._visioRoute.busX + t.x) / 2
+        py = t.y
+      }
       const tw = ctx.measureText(tPort).width
       ctx.fillStyle = '#ffffff'
       ctx.fillRect(px - tw / 2 - 3, py - 6, tw + 6, 12)
