@@ -621,4 +621,30 @@ describe('TopologyView', () => {
     expect(wrapper.vm.visioLayoutStyle).toBe('grid')
     expect(localStorage.getItem('weaver_topology_visio_layout')).toBe('grid')
   })
+
+  it('轮询刷新状态时不重置视角中心与缩放', async () => {
+    treeMock.splice(0, treeMock.length, {
+      id: 5,
+      name: '核心交换机',
+      type: 'switch',
+      status: 'online',
+      latency_ms: 3,
+      ip_address: '10.0.0.5',
+      parent_id: null,
+      children: [],
+    })
+    wrapper = mount(TopologyView, {
+      global: { stubs: { ElSlider: true, ElSwitch: true, LldpDiscoveryModal: true } },
+    })
+    await flushPromises()
+    const centerCallsAfterMount = fgMock.centerAt.mock.calls.length
+    const zoomCallsAfterMount = fgMock.zoomToFit.mock.calls.length
+
+    store().tree[0].status = 'offline'
+    store().tree[0].latency_ms = null
+    await flushPromises()
+
+    expect(fgMock.centerAt.mock.calls.length).toBe(centerCallsAfterMount)
+    expect(fgMock.zoomToFit.mock.calls.length).toBe(zoomCallsAfterMount)
+  })
 })

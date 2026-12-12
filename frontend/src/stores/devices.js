@@ -7,7 +7,7 @@ import {
   recheckDevice,
   updateDevice,
 } from '../api/devices'
-import { removeNode, updateStatus } from './devicesHelpers'
+import { mergeTreeInPlace, removeNode, updateStatus } from './devicesHelpers'
 
 export const useDevicesStore = defineStore('devices', {
   state: () => ({
@@ -30,9 +30,13 @@ export const useDevicesStore = defineStore('devices', {
   },
   actions: {
     async load() {
+      if (this.loading) return
       this.loading = true
       try {
-        this.tree = (await fetchTree()).data
+        const nextTree = (await fetchTree()).data
+        if (mergeTreeInPlace(this.tree, nextTree)) {
+          this.tree = nextTree
+        }
         this.lastUpdated = new Date()
       } finally {
         this.loading = false

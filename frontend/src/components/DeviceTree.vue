@@ -30,7 +30,7 @@ function collectDescendantDevices(node, result = []) {
 }
 
 const portChildDevices = computed(() => {
-  if (!editing.value) return []
+  if (!dialogVisible.value || !editing.value) return []
   const list = collectDescendantDevices(props.node)
   if (list.length === 0 && props.node.children) {
     return props.node.children.map((c) => ({ id: c.id, name: c.name }))
@@ -148,11 +148,13 @@ function collectDescendantIds(node, acc) {
 }
 
 const excludeIds = computed(() => {
+  if (!dialogVisible.value) return new Set()
   const acc = new Set([props.node.id])
   return collectDescendantIds(props.node, acc)
 })
 
 const parentCandidates = computed(() => {
+  if (!dialogVisible.value) return []
   const result = []
   const walk = (nodes, depth) => {
     for (const n of nodes) {
@@ -166,6 +168,7 @@ const parentCandidates = computed(() => {
 })
 
 const portParentDevices = computed(() => {
+  if (!dialogVisible.value) return []
   const flat = flattenTree(store.tree)
   const flatMap = new Map(flat.map((d) => [d.id, d]))
   const raw = form.value.parent_id
@@ -242,7 +245,7 @@ onMounted(() => {
     </template>
   </el-dropdown>
 
-  <el-dialog v-model="dialogVisible" :title="editing ? '编辑节点' : '新增节点'" width="460px">
+  <el-dialog v-if="dialogVisible" v-model="dialogVisible" :title="editing ? '编辑节点' : '新增节点'" width="460px">
     <el-form label-width="90px">
       <el-form-item label="名称">
         <el-input v-model="form.name" />
@@ -314,6 +317,7 @@ onMounted(() => {
   </el-dialog>
 
   <PortBindingDialog
+    v-if="portDialogVisible"
     v-model="portDialogVisible"
     :port-count="form.port_count || 0"
     :bindings="form.port_bindings"

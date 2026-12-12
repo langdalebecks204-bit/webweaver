@@ -115,6 +115,19 @@ const graphData = computed(() => {
   return treeToGraph(store.tree, { allowedTypes: allowed })
 })
 
+const neighborMap = computed(() => {
+  const map = new Map()
+  for (const l of graphData.value.links) {
+    const s = typeof l.source === 'object' ? l.source.id : l.source
+    const t = typeof l.target === 'object' ? l.target.id : l.target
+    if (!map.has(s)) map.set(s, new Set())
+    if (!map.has(t)) map.set(t, new Set())
+    map.get(s).add(t)
+    map.get(t).add(s)
+  }
+  return map
+})
+
 const STATUS_COLORS = {
   online: '#10b981',
   warning: '#f59e0b',
@@ -157,11 +170,7 @@ function particleColor(link) {
 function isHighlighted(node) {
   if (hoverNodeId.value == null) return true
   if (node.id === hoverNodeId.value) return true
-  return graphData.value.links.some(
-    (l) =>
-      (l.source.id === hoverNodeId.value && l.target.id === node.id) ||
-      (l.target.id === hoverNodeId.value && l.source.id === node.id)
-  )
+  return neighborMap.value.get(hoverNodeId.value)?.has(node.id) ?? false
 }
 
 function drawNode(node, ctx) {
@@ -169,19 +178,22 @@ function drawNode(node, ctx) {
   const baseR = isCore ? 26 : (node.type === 'switch' || node.type === 'router' ? 22 : 18)
   const r = Math.max(baseR, Math.sqrt(node.val || 8) * 1.6)
   const color = STATUS_COLORS[node.status] || '#6b7280'
-  const now = Date.now()
-  let alpha = isHighlighted(node) ? 1 : 0.08
-  if (node.status === 'offline' && isHighlighted(node)) {
-    alpha = 0.5 + 0.5 * Math.abs(Math.sin(now / 500))
+  const highlighted = isHighlighted(node)
+  let alpha = highlighted ? 1 : 0.08
+  if (node.status === 'offline' && highlighted) {
+    alpha = 0.5 + 0.5 * Math.abs(Math.sin(Date.now() / 500))
+  }
+  ctx.fillStyle = color
+  if (node.status !== 'unknown' && alpha > 0.2) {
+    ctx.globalAlpha = alpha * 0.22
+    ctx.beginPath()
+    ctx.arc(node.x, node.y, r + 5, 0, 2 * Math.PI, false)
+    ctx.fill()
   }
   ctx.globalAlpha = alpha
   ctx.beginPath()
   ctx.arc(node.x, node.y, r, 0, 2 * Math.PI, false)
-  ctx.fillStyle = color
-  ctx.shadowColor = color
-  ctx.shadowBlur = node.status === 'unknown' ? 4 : 16
   ctx.fill()
-  ctx.shadowBlur = 0
   ctx.globalAlpha = 1
   ctx.fillStyle = 'rgba(255,255,255,0.95)'
   const iconSize = Math.round(r * 0.95)
@@ -289,7 +301,7 @@ function onViewModeChange(mode) {
     const fresh = treeToGraph(store.tree)
     graphData.value.nodes = fresh.nodes
   }
-  syncGraphData()
+  syncGraphData(true)
   fg.zoomToFit?.(400, 30)
 }
 
@@ -300,7 +312,7 @@ function onVisioLayoutChange(style) {
   }
   if (!fg || viewMode.value !== 'classic-visio') return
   applyVisioHierarchicalLayout(graphData.value.nodes, graphData.value.links, { style })
-  syncGraphData()
+  syncGraphData(true)
   fg.zoomToFit?.(400, 30)
 }
 
@@ -318,12 +330,18 @@ async function fetchSnmpLinkSpeeds() {
         n.status !== 'offline'
     )
     if (!swNodes.length) return
-    const results = await Promise.allSettled(
-      swNodes.map(async (sw) => {
-        const res = await getDeviceSnmpInterfaces(sw.id)
-        return { swId: sw.id, interfaces: res.data?.interfaces || [] }
-      })
-    )
+    const results = []
+    const CONCURRENCY = 4
+    for (let i = 0; i < swNodes.length; i += CONCURRENCY) {
+      const batch = swNodes.slice(i, i + CONCURRENCY)
+      const batchResults = await Promise.allSettled(
+        batch.map(async (sw) => {
+          const res = await getDeviceSnmpInterfaces(sw.id)
+          return { swId: sw.id, interfaces: res.data?.interfaces || [] }
+        })
+      )
+      results.push(...batchResults)
+    }
     const map = new Map()
     for (const r of results) {
       if (r.status === 'fulfilled' && r.value) {
@@ -351,7 +369,7 @@ function queueFetchSnmpLinkSpeeds() {
   }, 1000)
 }
 
-function drawLinkPortLabels(link, ctx) {
+function drawLinkPortLabels(link, ctx, globalScale) {
   const s = link.source
   const t = link.target
   if (typeof s !== 'object' || typeof t !== 'object') return
@@ -362,7 +380,7 @@ function drawLinkPortLabels(link, ctx) {
     drawVisioOrthogonalLink(ctx, s, t, getLinkStrokeColor(link))
   }
 
-  if (!showPortLabels.value) return
+  if (!showPortLabels.value || (globalScale && globalScale < 0.45)) return
 
   const sPort = link.source_port
   const tPort = link.target_port
@@ -439,6 +457,8 @@ function renderGraph() {
     .width(graphEl.value.clientWidth)
     .height(graphEl.value.clientHeight)
 
+  fg.warmupTicks?.(0)
+  fg.cooldownTicks?.(0)
   fg.centerAt?.(0, 0, 400)
   fg.zoomToFit?.(400, 30)
 
@@ -449,15 +469,57 @@ function renderGraph() {
 }
 
 const NODE_FIELDS = ['name', 'type', 'status', 'latency_ms', 'ip_address', 'val', 'fx', 'fy', 'layer', 'port_bindings', '_visioRoute']
+const STATUS_ONLY_FIELDS = ['name', 'type', 'status', 'latency_ms', 'ip_address', 'val', 'layer', 'port_bindings']
 
-function syncGraphData() {
+function endpointId(ep) {
+  return typeof ep === 'object' && ep !== null ? ep.id : ep
+}
+
+function hasSameGraphTopology(prevNodes, prevLinks, nextNodes, nextLinks) {
+  if (prevNodes.length !== nextNodes.length || prevLinks.length !== nextLinks.length) {
+    return false
+  }
+  for (let i = 0; i < prevNodes.length; i++) {
+    if (prevNodes[i].id !== nextNodes[i].id) return false
+  }
+  for (let i = 0; i < prevLinks.length; i++) {
+    if (
+      endpointId(prevLinks[i].source) !== endpointId(nextLinks[i].source) ||
+      endpointId(prevLinks[i].target) !== endpointId(nextLinks[i].target)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+function syncGraphData(forceRelayout = false) {
   if (!fg || !graphData.value.nodes.length) return
+  const currentData = fg.graphData()
+  const prevNodes = currentData.nodes || []
+  const prevLinks = currentData.links || []
+
+  if (!forceRelayout && hasSameGraphTopology(prevNodes, prevLinks, graphData.value.nodes, graphData.value.links)) {
+    const byId = new Map(prevNodes.map((n) => [n.id, n]))
+    for (const n of graphData.value.nodes) {
+      const old = byId.get(n.id)
+      if (old) {
+        for (const f of STATUS_ONLY_FIELDS) old[f] = n[f]
+      }
+    }
+    for (let i = 0; i < prevLinks.length; i++) {
+      prevLinks[i].status = graphData.value.links[i].status
+      prevLinks[i].source_port = graphData.value.links[i].source_port
+      prevLinks[i].target_port = graphData.value.links[i].target_port
+    }
+    return
+  }
+
   if (viewMode.value === 'classic-visio') {
     applyVisioHierarchicalLayout(graphData.value.nodes, graphData.value.links, {
       style: visioLayoutStyle.value,
     })
   }
-  const prevNodes = fg.graphData().nodes || []
   const byId = new Map(prevNodes.map((n) => [n.id, n]))
   const nodes = graphData.value.nodes.map((n) => {
     const old = byId.get(n.id)
@@ -479,8 +541,16 @@ function syncGraphData() {
     target_port: l.target_port,
   }))
   fg.graphData({ nodes, links })
-  fg.centerAt?.(0, 0, 400)
-  fg.zoomToFit?.(400, 30)
+}
+
+let lastSnmpSwitchKey = ''
+
+function getSnmpSwitchKey() {
+  return graphData.value.nodes
+    .filter((n) => (n.type === 'switch' || n.type === 'router') && n.ip_address && n.snmp_enabled !== false && n.status !== 'offline')
+    .map((n) => n.id)
+    .sort((a, b) => a - b)
+    .join(',')
 }
 
 watch(
@@ -494,7 +564,11 @@ watch(
     } catch (e) {
       error.value = `图谱初始化失败：${e.message}`
     }
-    queueFetchSnmpLinkSpeeds()
+    const nextKey = getSnmpSwitchKey()
+    if (nextKey !== lastSnmpSwitchKey) {
+      lastSnmpSwitchKey = nextKey
+      queueFetchSnmpLinkSpeeds()
+    }
   }
 )
 
@@ -512,6 +586,7 @@ onMounted(async () => {
   } catch (e) {
     error.value = `图谱初始化失败：${e.message}`
   }
+  lastSnmpSwitchKey = getSnmpSwitchKey()
   queueFetchSnmpLinkSpeeds()
 })
 

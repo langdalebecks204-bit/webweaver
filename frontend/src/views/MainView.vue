@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '../stores/auth'
@@ -81,10 +81,52 @@ const isAdmin = computed(() => auth.user?.role === 'admin')
 const typeOptions = computed(() => allTypeOptions(settings.builtinTypes, settings.customTypes))
 
 let refreshTimer
+const expandedKeys = ref([])
+const expandedKeysInitialized = ref(false)
+const collapsedNodeIds = new Set()
+
+function collectParentIds(nodes, out = []) {
+  for (const n of nodes || []) {
+    if (n.children && n.children.length > 0) {
+      out.push(n.id)
+      collectParentIds(n.children, out)
+    }
+  }
+  return out
+}
+
+function initExpandedKeysIfNeeded(tree) {
+  if (expandedKeysInitialized.value || !tree || tree.length === 0) return
+  expandedKeysInitialized.value = true
+  expandedKeys.value = collectParentIds(tree)
+}
+
+watch(
+  () => store.tree,
+  (tree) => {
+    initExpandedKeysIfNeeded(tree)
+  },
+  { immediate: true }
+)
+
+function onNodeExpand(data) {
+  if (!data || data.id == null) return
+  collapsedNodeIds.delete(data.id)
+  if (!expandedKeys.value.includes(data.id)) {
+    expandedKeys.value = [...expandedKeys.value, data.id]
+  }
+}
+
+function onNodeCollapse(data) {
+  if (!data || data.id == null) return
+  collapsedNodeIds.add(data.id)
+  expandedKeys.value = expandedKeys.value.filter((id) => id !== data.id)
+}
 
 onMounted(async () => {
   await auth.loadMe()
   await store.load()
+  initExpandedKeysIfNeeded(store.tree)
   await external.load()
   if (auth.user?.role === 'admin') {
     await settings.loadInterval()
@@ -92,6 +134,7 @@ onMounted(async () => {
   }
   await settings.loadTypes()
   refreshTimer = setInterval(() => {
+    if (typeof document !== 'undefined' && document.hidden) return
     store.load()
     external.load()
   }, 30000)
@@ -428,8 +471,10 @@ async function onSaveDevice() {
                 :data="store.tree"
                 :props="{ label: 'name', children: 'children' }"
                 node-key="id"
-                default-expand-all
+                :default-expanded-keys="expandedKeys"
                 :expand-on-click-node="false"
+                @node-expand="onNodeExpand"
+                @node-collapse="onNodeCollapse"
               >
                 <template #default="{ data }">
                   <DeviceTree

@@ -38,6 +38,7 @@ export function hasAllowedDescendant(item, allowedSet) {
 export function treeToGraph(tree, options = {}) {
   const allowedSet = options.allowedTypes ? new Set(options.allowedTypes) : null
   const nodes = []
+  const nodeById = new Map()
   const links = []
 
   function walk(items, parentId = null) {
@@ -54,7 +55,7 @@ export function treeToGraph(tree, options = {}) {
       }
 
       const childCount = node.children ? node.children.length : 0
-      nodes.push({
+      const graphNode = {
         id: node.id,
         name: node.name,
         type: node.type,
@@ -63,13 +64,15 @@ export function treeToGraph(tree, options = {}) {
         ip_address: node.ip_address || '',
         val: childCount * 3 + 8,
         port_bindings: node.port_bindings || {},
-      })
+      }
+      nodes.push(graphNode)
+      nodeById.set(node.id, graphNode)
       if (parentId !== null) {
         let sourcePort = null
         let targetPort = node.uplink_port ? `P${node.uplink_port}` : null
 
         // Check if parent has port binding pointing to this child
-        const parentNode = nodes.find((n) => n.id === parentId)
+        const parentNode = nodeById.get(parentId)
         if (parentNode && parentNode.port_bindings) {
           for (const [pKey, binding] of Object.entries(parentNode.port_bindings)) {
             if (binding && binding.target_id === node.id) {
