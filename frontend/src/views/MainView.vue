@@ -83,7 +83,7 @@ const typeOptions = computed(() => allTypeOptions(settings.builtinTypes, setting
 let refreshTimer
 const expandedKeys = ref([])
 const expandedKeysInitialized = ref(false)
-const collapsedNodeIds = new Set()
+const expandedSet = new Set()
 
 function collectParentIds(nodes, out = []) {
   for (const n of nodes || []) {
@@ -98,29 +98,31 @@ function collectParentIds(nodes, out = []) {
 function initExpandedKeysIfNeeded(tree) {
   if (expandedKeysInitialized.value || !tree || tree.length === 0) return
   expandedKeysInitialized.value = true
-  expandedKeys.value = collectParentIds(tree)
+  const ids = collectParentIds(tree)
+  for (const id of ids) expandedSet.add(id)
+  expandedKeys.value = ids
 }
 
 watch(
   () => store.tree,
   (tree) => {
-    initExpandedKeysIfNeeded(tree)
+    if (!expandedKeysInitialized.value) {
+      initExpandedKeysIfNeeded(tree)
+    } else {
+      expandedKeys.value = [...expandedSet]
+    }
   },
   { immediate: true }
 )
 
 function onNodeExpand(data) {
   if (!data || data.id == null) return
-  collapsedNodeIds.delete(data.id)
-  if (!expandedKeys.value.includes(data.id)) {
-    expandedKeys.value = [...expandedKeys.value, data.id]
-  }
+  expandedSet.add(data.id)
 }
 
 function onNodeCollapse(data) {
   if (!data || data.id == null) return
-  collapsedNodeIds.add(data.id)
-  expandedKeys.value = expandedKeys.value.filter((id) => id !== data.id)
+  expandedSet.delete(data.id)
 }
 
 onMounted(async () => {
@@ -472,6 +474,7 @@ async function onSaveDevice() {
                 :props="{ label: 'name', children: 'children' }"
                 node-key="id"
                 :default-expanded-keys="expandedKeys"
+                :auto-expand-parent="false"
                 :expand-on-click-node="false"
                 @node-expand="onNodeExpand"
                 @node-collapse="onNodeCollapse"
